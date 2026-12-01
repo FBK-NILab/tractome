@@ -18,7 +18,6 @@ from PySide6.QtWidgets import (
     QToolButton,
     QVBoxLayout,
     QWidget,
-    QWidgetAction,
 )
 import numpy as np
 
@@ -44,7 +43,7 @@ def _make_popup_menu_button(parent, actions, *, object_name="popupMenuButton"):
     tuple[QToolButton, dict[str, QAction]]
         The configured button (with its menu attached) and a mapping of
         action label to the created ``QAction``, so callers can toggle
-        per-action visibility (e.g. Include/Exclude in 2D mode).
+        per-action visibility (e.g. enabling mesh colour actions).
     """
     button = QToolButton(parent)
     button.setObjectName(object_name)
@@ -72,6 +71,52 @@ def _make_popup_menu_button(parent, actions, *, object_name="popupMenuButton"):
 
     button.setMenu(menu)
     return button, action_map
+
+
+class _ClickableRow(QWidget):
+    """Row container that emits ``clicked`` on a left-click release inside it.
+
+    Attributes
+    ----------
+    clicked : Signal
+        Emitted when the left mouse button is released inside the row.
+    """
+
+    clicked = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        # Plain QWidget subclasses ignore QSS backgrounds/borders without this.
+        self.setAttribute(Qt.WA_StyledBackground, True)
+
+    def mousePressEvent(self, event):
+        """Accept left presses so the matching release is delivered here.
+
+        Parameters
+        ----------
+        event : QMouseEvent
+            The mouse press event.
+        """
+        if event.button() == Qt.LeftButton:
+            # QWidget's default ignores the press, so release would never arrive.
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        """Emit ``clicked`` for a left-button release inside the row.
+
+        Parameters
+        ----------
+        event : QMouseEvent
+            The mouse release event.
+        """
+        if event.button() == Qt.LeftButton and self.rect().contains(
+            event.position().toPoint()
+        ):
+            self.clicked.emit()
+            return
+        super().mouseReleaseEvent(event)
 
 
 class ImageInputWidget(QFrame):
@@ -1302,6 +1347,8 @@ class RoiInputWidget(QFrame):
 
         self._row_widgets = []
         self._show_filter_controls = True
+        self._include_icon = QIcon(str(ICONS_PATH / "include.svg"))
+        self._exclude_icon = QIcon(str(ICONS_PATH / "exclude.svg"))
 
         self.upload_button.setCursor(Qt.PointingHandCursor)
         self.add_button.setCursor(Qt.PointingHandCursor)
@@ -1430,7 +1477,7 @@ class RoiInputWidget(QFrame):
         self.refresh_rois()
 
     def _sync_row_appearance(self, index):
-        """Update the ROI row's menu actions and label to match its state.
+        """Update the ROI row's button, highlight and label to match its state.
 
         Parameters
         ----------
@@ -1442,18 +1489,32 @@ class RoiInputWidget(QFrame):
         applied = visualization_manager.is_roi_applied_at(index)
         negated = visualization_manager.is_roi_negated_at(index)
         row = self._row_widgets[index]
-        status = (
-            f"Constraint: {'Exclude' if negated else 'Include'} "
-            f"({'active' if applied else 'inactive'})"
+        filters_on = self._show_filter_controls
+        button = row["constraint_button"]
+        button.setVisible(filters_on)
+        button.setIcon(self._exclude_icon if negated else self._include_icon)
+        button.setToolTip(
+            "Exclude: remove streamlines passing through this ROI. Click to include."
+            if negated
+            else (
+                "Include: keep only streamlines passing through this ROI. "
+                "Click to exclude."
+            )
         )
-        row["constraint_status_label"].setText(status)
-        row["menu_button"].setToolTip(status)
-        row["constraint_status_action"].setVisible(self._show_filter_controls)
-        row["constraint_status_separator"].setVisible(self._show_filter_controls)
-        row["include_action"].setVisible(self._show_filter_controls)
-        row["exclude_action"].setVisible(self._show_filter_controls)
-        row["include_action"].setEnabled(self._show_filter_controls)
-        row["exclude_action"].setEnabled(self._show_filter_controls)
+        state = ("active" if applied else "inactive") if filters_on else "none"
+        widget, label = row["widget"], row["label"]
+        if widget.property("roiState") != state:
+            for target in (widget, label):
+                target.setProperty("roiState", state)
+                target.style().unpolish(target)
+                target.style().polish(target)
+        widget.setCursor(Qt.PointingHandCursor if filters_on else Qt.ArrowCursor)
+        verb = "deactivate" if applied else "activate"
+        label.setToolTip(
+            f"{row['full_name']}\nClick to {verb} this ROI filter"
+            if filters_on
+            else row["full_name"]
+        )
         width = row["label"].width()
         if width > 0:
             row["label"].setText(
@@ -1517,10 +1578,13 @@ class RoiInputWidget(QFrame):
         dict
             Row metadata used by ``refresh_rois`` and the sync helpers.
         """
-        row_widget = QWidget()
+        row_widget = _ClickableRow()
         row_widget.setObjectName("roiRow")
+        row_widget.clicked.connect(
+            lambda w=row_widget: self._on_apply_clicked(self._row_index(w))
+        )
         row_layout = QHBoxLayout(row_widget)
-        row_layout.setContentsMargins(0, 0, 0, 0)
+        row_layout.setContentsMargins(4, 2, 4, 2)
         row_layout.setSpacing(8)
 
         swatch = QLabel()
@@ -1540,7 +1604,21 @@ class RoiInputWidget(QFrame):
         label.setToolTip(name)
         row_layout.addWidget(label, 1)
 
-        menu_button, menu_actions = _make_popup_menu_button(
+        constraint_button = QToolButton(row_widget)
+        constraint_button.setObjectName("roiConstraintButton")
+        constraint_button.setFixedSize(28, 28)
+        constraint_button.setIconSize(QSize(18, 17))  # 90x85 source aspect
+        constraint_button.setToolButtonStyle(Qt.ToolButtonIconOnly)
+        constraint_button.setAutoRaise(True)
+        constraint_button.setCursor(Qt.PointingHandCursor)
+        constraint_button.clicked.connect(
+            lambda _checked=False, w=row_widget: self._on_negate_clicked(
+                self._row_index(w)
+            )
+        )
+        row_layout.addWidget(constraint_button)
+
+        menu_button, _ = _make_popup_menu_button(
             self,
             [
                 (
@@ -1549,16 +1627,6 @@ class RoiInputWidget(QFrame):
                     lambda w=row_widget: self._on_visibility_clicked(
                         self._row_index(w)
                     ),
-                ),
-                (
-                    "Include",
-                    "check.svg",
-                    lambda w=row_widget: self._on_apply_clicked(self._row_index(w)),
-                ),
-                (
-                    "Exclude",
-                    "negation.svg",
-                    lambda w=row_widget: self._on_negate_clicked(self._row_index(w)),
                 ),
                 (
                     "Colour",
@@ -1577,19 +1645,6 @@ class RoiInputWidget(QFrame):
                 ),
             ],
         )
-        menu = menu_button.menu()
-        first_action = menu.actions()[0]
-        status_action = QWidgetAction(menu)
-        status_label = QLabel()
-        status_label.setObjectName("roiConstraintStatus")
-        status_label.setIndent(0)
-        status_action.setDefaultWidget(status_label)
-        status_action.setEnabled(False)
-        menu.insertAction(first_action, status_action)
-        status_separator = menu.insertSeparator(first_action)
-        menu.aboutToShow.connect(
-            lambda w=row_widget: self._sync_row_appearance(self._row_index(w))
-        )
         row_layout.addWidget(menu_button)
 
         return {
@@ -1598,11 +1653,7 @@ class RoiInputWidget(QFrame):
             "full_name": name,
             "swatch": swatch,
             "menu_button": menu_button,
-            "constraint_status_action": status_action,
-            "constraint_status_label": status_label,
-            "constraint_status_separator": status_separator,
-            "include_action": menu_actions["Include"],
-            "exclude_action": menu_actions["Exclude"],
+            "constraint_button": constraint_button,
         }
 
     def _row_index(self, row_widget):
