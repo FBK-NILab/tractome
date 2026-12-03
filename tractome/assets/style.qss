@@ -655,6 +655,30 @@ QCheckBox::indicator:checked {
     font-size: 10pt;
 }
 
+#roiRow {
+    border: 1px solid transparent;
+    border-radius: 6px;
+}
+
+#roiRow[roiState="active"] {
+    background-color: #2a2a2a;
+    border-color: #d8d8d8;
+}
+
+#roiRowLabel[roiState="inactive"] {
+    color: #8a8a8a;
+}
+
+#roiConstraintButton {
+    background-color: transparent;
+    border: none;
+}
+
+#roiConstraintButton:hover {
+    background-color: #3a3a3a;
+    border-radius: 4px;
+}
+
 QToolButton#roiVisibilityButton,
 QToolButton#roiApplyButton,
 QToolButton#roiNegateButton,
@@ -925,11 +949,6 @@ QMessageBox QPushButton:pressed {
     height: 1px;
     background: #747474;
     margin: 4px 8px;
-}
-
-#roiConstraintStatus {
-    color: #bfbfbf;
-    padding: 6px 10px;
 }
 
 #popupMenuButton {
